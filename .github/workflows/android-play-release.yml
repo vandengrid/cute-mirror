@@ -1,0 +1,140 @@
+name: Google Play Release
+
+# Fires on a numbered version tag (v1.0.0, v1.2.3, ...) -- NOT on pre-release
+# tags like v1.0.0-rc1. Same convention as windows-store-release.yml and
+# instacrud's release workflows: tag it, push the tag, CI takes it from there.
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+  # By hand: run from the branch whose code should ship, giving the version
+  # (e.g. to re-release a tag after fixing only the workflow).
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to release, X.Y.Z (the GitHub Release v<version> gets the bundle)'
+        required: true
+
+permissions:
+  contents: write # needed to attach the .aab to a GitHub Release
+  id-token: write # keyless Google auth (Workload Identity Federation)
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+    # Secrets/vars for this job live in the "play-store" environment --
+    # see app-guidance/store-deployment/android.md and .github/init_gh.sh.
+    environment: play-store
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          # Pinned to the version the app is built and tested with locally. An
+          # unpinned "latest stable" once pulled 3.50.1, which needs Gradle 9.3.1
+          # and failed the build; upgrade Flutter deliberately, not by accident.
+          flutter-version: 3.44.9
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Stamp version
+        id: ver
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          # Tag "v1.2.3" (or the manual input "1.2.3") -> pubspec version
+          # "1.2.3+<epoch seconds>". The build number must be higher than any
+          # build number ever uploaded to ANY track -- see android.md. A wall
+          # clock epoch only ever goes up, so it can't collide.
+          VERSION="${INPUT_VERSION:-${GITHUB_REF_NAME#v}}"
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Not an X.Y.Z version: '$VERSION'"; exit 1
+          fi
+          BUILD_NUMBER="$(date -u +%s)"
+          sed -i "s/^version:.*/version: ${VERSION}+${BUILD_NUMBER}/" pubspec.yaml
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Stamped version: ${VERSION}+${BUILD_NUMBER}"
+
+      - name: Release notes
+        run: |
+          # One file per release, shared by every store: release-notes/<version>/en-US.txt.
+          # No file, no release -- otherwise a store ships blank or stale notes.
+          # 500 characters is Google Play's limit (the strictest of the stores).
+          NOTES="release-notes/${{ steps.ver.outputs.version }}/en-US.txt"
+          if [ ! -s "$NOTES" ]; then echo "Missing $NOTES -- write the release notes first."; exit 1; fi
+          LEN=$(tr -d '\r' < "$NOTES" | wc -m)
+          if [ "$LEN" -gt 500 ]; then echo "$NOTES is $LEN characters; Google Play allows 500."; exit 1; fi
+          mkdir -p whatsnew
+          tr -d '\r' < "$NOTES" > whatsnew/whatsnew-en-US
+          echo "Release notes ($LEN chars):"; cat whatsnew/whatsnew-en-US
+
+      - name: Restore the shared Vandengrid upload keystore
+        run: |
+          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > android/app/vandengrid-upload.keystore
+          cat > android/key.properties <<EOF
+          storePassword=${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          keyPassword=${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          keyAlias=${{ secrets.ANDROID_KEY_ALIAS }}
+          storeFile=vandengrid-upload.keystore
+          EOF
+          # storeFile is resolved by the app module (android/app/), so it is
+          # just the file name -- "app/..." would point at android/app/app/.
+
+      - name: Build release App Bundle
+        run: flutter build appbundle --release
+
+      - name: Locate the built bundle
+        id: pkg
+        run: |
+          path="build/app/outputs/bundle/release/app-release.aab"
+          if [ ! -f "$path" ]; then echo "No .aab found at $path"; exit 1; fi
+          echo "path=$path" >> "$GITHUB_OUTPUT"
+
+      - name: Attach bundle to a GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.version }}
+          files: ${{ steps.pkg.outputs.path }}
+          generate_release_notes: true
+
+      # --- Google Play submission ---------------------------------------
+      # The Play Developer API can only UPDATE an app that already has at
+      # least one release published in Play Console -- it cannot create the
+      # very first listing (see store-deployment/CLAUDE.md's "first
+      # submission is manual" rule). Cute Mirror's first submission already
+      # went live by hand 2026-10-09, so PLAY_STORE_LIVE is "true" from the
+      # start here -- for the NEXT app, leave it "false" until that app's own
+      # first submission is live in Play Console, same as WINDOWS_STORE_LIVE.
+      # No service-account key exists (the Google org blocks key creation),
+      # so GitHub's OIDC token is exchanged for short-lived credentials that
+      # act as the Play release service account. The pool only trusts repos
+      # owned by the vandengrid org.
+      - name: Authenticate to Google Cloud
+        id: gcp
+        if: vars.PLAY_STORE_LIVE == 'true'
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
+      - name: Upload and release to Google Play
+        if: vars.PLAY_STORE_LIVE == 'true'
+        uses: r0adkll/upload-google-play@v1
+        with:
+          serviceAccountJson: ${{ steps.gcp.outputs.credentials_file_path }}
+          packageName: ${{ vars.PLAY_PACKAGE_NAME }}
+          releaseFiles: ${{ steps.pkg.outputs.path }}
+          tracks: ${{ vars.PLAY_TRACK || 'production' }}
+          status: completed
+          whatsNewDirectory: whatsnew

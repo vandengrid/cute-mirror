@@ -1,0 +1,114 @@
+name: App Store Release
+
+# Same convention as the Windows and Google Play workflows: push a numbered
+# version tag (v1.2.3, not v1.2.3-rc1) and CI does the rest.
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+  # By hand: run from the branch whose code should ship, giving the version.
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to release, X.Y.Z (the GitHub Release v<version> gets the .ipa)'
+        required: true
+
+permissions:
+  contents: write # attach the .ipa to the GitHub Release
+
+jobs:
+  build-and-publish:
+    runs-on: macos-latest
+    # Secrets/vars live in the "app-store" environment -- see .github/init_gh.sh.
+    environment: app-store
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          # Same pin as the other release workflows: the version the app is
+          # built and tested with. Upgrade deliberately, not by accident.
+          flutter-version: 3.44.9
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Stamp version
+        id: ver
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          # Tag "v1.2.3" (or the manual input) -> CFBundleShortVersionString
+          # "1.2.3"; CFBundleVersion is the epoch second, which only goes up, so
+          # it can never repeat an earlier upload.
+          VERSION="${INPUT_VERSION:-${GITHUB_REF_NAME#v}}"
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Not an X.Y.Z version: '$VERSION'"; exit 1
+          fi
+          BUILD_NUMBER="$(date -u +%s)"
+          sed -i '' "s/^version:.*/version: ${VERSION}+${BUILD_NUMBER}/" pubspec.yaml
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Stamped version: ${VERSION}+${BUILD_NUMBER}"
+
+      - name: Release notes
+        id: notes
+        run: |
+          # Same file every store reads: release-notes/<version>/en-US.txt.
+          NOTES="release-notes/${{ steps.ver.outputs.version }}/en-US.txt"
+          if [ ! -s "$NOTES" ]; then echo "Missing $NOTES -- write the release notes first."; exit 1; fi
+          LEN=$(tr -d '\r' < "$NOTES" | wc -m | tr -d ' ')
+          if [ "$LEN" -gt 500 ]; then echo "$NOTES is $LEN characters; Google Play allows 500."; exit 1; fi
+          echo "path=$GITHUB_WORKSPACE/$NOTES" >> "$GITHUB_OUTPUT"
+
+      # Always: prove the iOS build compiles, even before signing is set up.
+      - name: Build iOS (unsigned)
+        run: flutter build ios --release --no-codesign
+
+      # --- App Store Connect ---------------------------------------------------
+      # APP_STORE_CONNECT_READY = "true" once the Apple Developer Program
+      # enrollment is done, the app record exists in App Store Connect, and the
+      # API key below is in place. From then on every tag signs the build
+      # (Apple's cloud-managed signing -- no certificates or profiles to keep)
+      # and uploads it to TestFlight; that is also how the very first build
+      # reaches App Store Connect for the first, hand-made submission.
+      #
+      # APP_STORE_LIVE = "true" only after that first submission is approved.
+      # Then each tag also creates the new App Store version, sets "What's New"
+      # from the release notes, submits it for review, and releases it
+      # automatically on approval.
+      - name: Set up Ruby for fastlane
+        if: vars.APP_STORE_CONNECT_READY == 'true'
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+          bundler-cache: true
+          working-directory: ios
+
+      - name: Sign, upload, and (once live) submit
+        if: vars.APP_STORE_CONNECT_READY == 'true'
+        working-directory: ios
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          IOS_BUNDLE_ID: ${{ vars.IOS_BUNDLE_ID }}
+          APP_STORE_LIVE: ${{ vars.APP_STORE_LIVE }}
+          APP_VERSION: ${{ steps.ver.outputs.version }}
+          NOTES_PATH: ${{ steps.notes.outputs.path }}
+        run: |
+          export ASC_KEY_PATH="$RUNNER_TEMP/AuthKey_${ASC_KEY_ID}.p8"
+          echo "$ASC_KEY_P8_BASE64" | base64 --decode > "$ASC_KEY_PATH"
+          bundle exec fastlane release
+
+      - name: Attach .ipa to the GitHub Release
+        if: vars.APP_STORE_CONNECT_READY == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.version }}
+          files: build/ios/ipa/CuteMirror.ipa
+          generate_release_notes: true

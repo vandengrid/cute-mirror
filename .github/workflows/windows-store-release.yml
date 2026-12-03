@@ -1,0 +1,154 @@
+name: Windows Store Release
+
+# Fires on a numbered version tag (v1.0.0, v1.2.3, ...) -- NOT on pre-release
+# tags like v1.0.0-rc1. Same convention as instacrud's release workflows:
+# tag it, push the tag, CI takes it from there.
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+  # By hand: run from the branch whose code should ship, giving the version.
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to release, X.Y.Z (the GitHub Release v<version> gets the package)'
+        required: true
+
+permissions:
+  contents: write # needed to attach the .msix to a GitHub Release
+
+jobs:
+  build-and-publish:
+    runs-on: windows-latest
+    # Secrets/vars for this job live in the "windows-store" environment --
+    # see app-guidance/store-deployment/windows.md and .github/init_gh.sh.
+    environment: windows-store
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          # Pinned to the version the app is built and tested with locally --
+          # see the same note in android-play-release.yml.
+          flutter-version: 3.44.9
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Stamp msix_version
+        id: ver
+        shell: pwsh
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          # Tag "v1.2.3" (or the manual input "1.2.3") -> msix_version "1.2.3.0"
+          # (MSIX requires 4 numeric parts, and the Store wants the last one 0).
+          $tag = if ($env:INPUT_VERSION) { $env:INPUT_VERSION } else { "${{ github.ref_name }}".TrimStart('v') }
+          if ($tag -notmatch '^\d+\.\d+\.\d+$') { throw "Not an X.Y.Z version: '$tag'" }
+          "version=$tag" >> $env:GITHUB_OUTPUT
+          $msixVersion = "$tag.0"
+          (Get-Content pubspec.yaml) -replace 'msix_version:\s*[\d.]+', "msix_version: $msixVersion" |
+            Set-Content pubspec.yaml
+          Write-Host "Stamped msix_version: $msixVersion"
+
+      - name: Release notes
+        id: notes
+        shell: pwsh
+        run: |
+          # Same file every store reads: release-notes/<version>/en-US.txt. No file,
+          # no release -- the Store would otherwise copy the previous submission's notes.
+          $notes = "release-notes/${{ steps.ver.outputs.version }}/en-US.txt"
+          if (-not (Test-Path $notes) -or -not (Get-Content $notes -Raw).Trim()) { throw "Missing $notes -- write the release notes first." }
+          $len = ((Get-Content $notes -Raw) -replace "`r", '').Trim().Length
+          if ($len -gt 500) { throw "$notes is $len characters; Google Play allows 500." }
+          "path=$notes" >> $env:GITHUB_OUTPUT
+
+      - name: Build Windows release and package as MSIX (Store build)
+        run: dart run msix:create --store
+
+      - name: Locate the built package
+        id: pkg
+        shell: pwsh
+        run: |
+          $path = (Get-ChildItem -Path "build/windows/x64/runner/Release" -Filter "*.msix" | Select-Object -First 1).FullName
+          if (-not $path) { throw "No .msix found under build/windows/x64/runner/Release" }
+          "path=$path" >> $env:GITHUB_OUTPUT
+
+      - name: Attach package to a GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.version }}
+          files: ${{ steps.pkg.outputs.path }}
+          generate_release_notes: true
+
+      # --- Microsoft Store submission ---------------------------------------
+      # msstore can only UPDATE an app that already has at least one submission
+      # published and live in Partner Center -- it cannot create the very first
+      # listing. So: for v1.0.0, this job still builds the .msix and attaches it
+      # to the GitHub Release above -- download that asset and upload it by hand
+      # in Partner Center for the first-ever submission. ONLY once that first
+      # submission is live, flip the WINDOWS_STORE_LIVE repository variable to
+      # "true" (Settings > Environments > windows-store > Variables) so every
+      # tag after that auto-publishes. Skipped on purpose until then, not a
+      # silently-swallowed failure.
+      - name: Install Microsoft Store CLI
+        if: vars.WINDOWS_STORE_LIVE == 'true'
+        uses: microsoft/microsoft-store-apppublisher@v1.1
+
+      - name: Configure store credentials
+        if: vars.WINDOWS_STORE_LIVE == 'true'
+        run: >
+          msstore reconfigure
+          --tenantId ${{ secrets.AZURE_AD_TENANT_ID }}
+          --sellerId ${{ secrets.SELLER_ID }}
+          --clientId ${{ secrets.AZURE_AD_APPLICATION_CLIENT_ID }}
+          --clientSecret ${{ secrets.AZURE_AD_APPLICATION_SECRET }}
+
+      # Upload into a draft first: msstore clones the last published submission,
+      # notes included, so the draft gets this release's notes before it's committed.
+      - name: Upload package to a draft submission
+        if: vars.WINDOWS_STORE_LIVE == 'true'
+        run: msstore publish "${{ steps.pkg.outputs.path }}" -id ${{ vars.STORE_PRODUCT_ID }} --noCommit
+
+      - name: Set this release's notes on the draft
+        if: vars.WINDOWS_STORE_LIVE == 'true'
+        shell: python
+        env:
+          TENANT: ${{ secrets.AZURE_AD_TENANT_ID }}
+          CLIENT_ID: ${{ secrets.AZURE_AD_APPLICATION_CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.AZURE_AD_APPLICATION_SECRET }}
+          PRODUCT_ID: ${{ vars.STORE_PRODUCT_ID }}
+          NOTES_PATH: ${{ steps.notes.outputs.path }}
+        run: |
+          import json, os, urllib.parse, urllib.request
+          env = os.environ
+          notes = open(env["NOTES_PATH"], encoding="utf-8").read().replace("\r", "").strip()
+          token = json.loads(urllib.request.urlopen(
+              f"https://login.microsoftonline.com/{env['TENANT']}/oauth2/token",
+              urllib.parse.urlencode({"grant_type": "client_credentials", "client_id": env["CLIENT_ID"],
+                                      "client_secret": env["CLIENT_SECRET"],
+                                      "resource": "https://manage.devcenter.microsoft.com"}).encode()).read())["access_token"]
+          base = f"https://manage.devcenter.microsoft.com/v1.0/my/applications/{env['PRODUCT_ID']}"
+          def call(method, path="", body=None):
+              req = urllib.request.Request(base + path, method=method,
+                                           data=None if body is None else json.dumps(body).encode(),
+                                           headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+              return json.loads(urllib.request.urlopen(req).read() or b"{}")
+          pending = (call("GET").get("pendingApplicationSubmission") or {}).get("id")
+          if not pending:
+              raise SystemExit("No draft submission found -- the upload step should have left one.")
+          sub = call("GET", f"/submissions/{pending}")
+          for lang, listing in sub.get("listings", {}).items():
+              listing.setdefault("baseListing", {})["releaseNotes"] = notes
+              print(f"{lang}: release notes set")
+          call("PUT", f"/submissions/{pending}", sub)
+
+      - name: Commit the submission and wait for it to be accepted
+        if: vars.WINDOWS_STORE_LIVE == 'true'
+        run: |
+          msstore submission publish ${{ vars.STORE_PRODUCT_ID }}
+          msstore submission poll ${{ vars.STORE_PRODUCT_ID }}
