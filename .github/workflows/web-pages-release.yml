@@ -1,0 +1,74 @@
+name: Web Release
+
+# Same convention as the store workflows: a numbered version tag (v1.2.3, not
+# v1.2.3-rc1) builds the web app and deploys it to Cloudflare Pages
+# (mirror.vandengrid.com). The Pages project has no Git connection of its own;
+# this workflow is the only thing that deploys it.
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+  # By hand: run from the branch whose code should ship, giving the version.
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to release, X.Y.Z'
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    # Secrets/vars live in the "web" environment -- see .github/init_gh.sh.
+    environment: web
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          # Same pin as the store workflows: the version the app is built and
+          # tested with. Upgrade deliberately, not by accident.
+          flutter-version: 3.44.9
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Stamp version
+        id: ver
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          VERSION="${INPUT_VERSION:-${GITHUB_REF_NAME#v}}"
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Not an X.Y.Z version: '$VERSION'"; exit 1
+          fi
+          sed -i "s/^version:.*/version: ${VERSION}+$(date -u +%s)/" pubspec.yaml
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      # The web has no "what's new" field, but a release ships to every
+      # platform or none: the same notes file the stores require gates it too.
+      - name: Release notes
+        run: |
+          NOTES="release-notes/${{ steps.ver.outputs.version }}/en-US.txt"
+          if [ ! -s "$NOTES" ]; then echo "Missing $NOTES -- write the release notes first."; exit 1; fi
+
+      - name: Build web release
+        run: flutter build web --release
+
+      - name: Deploy to Cloudflare Pages (production)
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          command: >-
+            pages deploy build/web
+            --project-name=${{ vars.CF_PAGES_PROJECT }}
+            --branch=master
+            --commit-hash=${{ github.sha }}
+            --commit-message="v${{ steps.ver.outputs.version }}"

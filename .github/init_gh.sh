@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # init_gh.sh — Create and populate cute-mirror's GitHub Actions environments
-# ("windows-store", "play-store", "app-store").
+# ("windows-store", "play-store", "app-store", "web").
 # Usage: gh auth login  (then run this script)
 #        REPO=vandengrid/cute-mirror bash .github/init_gh.sh
 #
@@ -129,6 +129,26 @@ set_secret app-store ASC_ISSUER_ID       "your-issuer-id"
 set_secret app-store ASC_KEY_P8_BASE64   "base64-of-the-p8-key"
 
 echo "app-store environment ready."
+echo
+
+# ─────────────────────────────────────────────
+# web environment
+# ─────────────────────────────────────────────
+echo "Creating environment: web"
+gh api --method PUT "repos/$REPO/environments/web" > /dev/null
+
+echo "Setting web variables..."
+# The account ID is in every dash.cloudflare.com URL after the domain.
+set_var web CLOUDFLARE_ACCOUNT_ID "your-cloudflare-account-id"
+# The Pages project that serves the web app (Workers & Pages > the project's name).
+set_var web CF_PAGES_PROJECT      "cute-mirror"
+
+echo "Setting web secrets..."
+# Cloudflare > Manage account > Account API tokens > Create token > Start from
+# scratch > Developer Platform > Pages: Edit -- nothing else. Shown once.
+set_secret web CLOUDFLARE_API_TOKEN "your-cloudflare-api-token"
+
+echo "web environment ready."
 echo
 echo "Replace the dummy values above with real ones before running, or edit"
 echo "them afterward from Settings > Environments > <env> in GitHub."
