@@ -112,3 +112,78 @@ jobs:
           tag_name: v${{ steps.ver.outputs.version }}
           files: build/ios/ipa/CuteMirror.ipa
           generate_release_notes: true
+
+  # The native macOS app: same bundle ID, same switches, same notes. The
+  # camera comes from camera_macos (the camera package has no macOS support).
+  macos:
+    runs-on: macos-latest
+    environment: app-store
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.44.9
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Stamp version
+        id: ver
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          VERSION="${INPUT_VERSION:-${GITHUB_REF_NAME#v}}"
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Not an X.Y.Z version: '$VERSION'"; exit 1
+          fi
+          sed -i '' "s/^version:.*/version: ${VERSION}+$(date -u +%s)/" pubspec.yaml
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Release notes
+        id: notes
+        run: |
+          NOTES="release-notes/${{ steps.ver.outputs.version }}/en-US.txt"
+          if [ ! -s "$NOTES" ]; then echo "Missing $NOTES -- write the release notes first."; exit 1; fi
+          echo "path=$GITHUB_WORKSPACE/$NOTES" >> "$GITHUB_OUTPUT"
+
+      # Always: prove the macOS build compiles, even before signing is set up.
+      - name: Build macOS (local signing)
+        run: flutter build macos --release
+
+      - name: Set up Ruby for fastlane
+        if: vars.APP_STORE_CONNECT_READY == 'true'
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+          bundler-cache: true
+          working-directory: ios
+
+      - name: Sign, upload, and (once live) submit
+        if: vars.APP_STORE_CONNECT_READY == 'true'
+        working-directory: ios
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          IOS_BUNDLE_ID: ${{ vars.IOS_BUNDLE_ID }}
+          APP_STORE_LIVE: ${{ vars.APP_STORE_LIVE }}
+          APP_VERSION: ${{ steps.ver.outputs.version }}
+          NOTES_PATH: ${{ steps.notes.outputs.path }}
+        run: |
+          export ASC_KEY_PATH="$RUNNER_TEMP/AuthKey_${ASC_KEY_ID}.p8"
+          echo "$ASC_KEY_P8_BASE64" | base64 --decode > "$ASC_KEY_PATH"
+          bundle exec fastlane release_mac
+
+      - name: Attach .pkg to the GitHub Release
+        if: vars.APP_STORE_CONNECT_READY == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.version }}
+          files: build/macos/pkg/CuteMirror.pkg
+          generate_release_notes: true

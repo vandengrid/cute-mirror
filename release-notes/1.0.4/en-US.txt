@@ -1,0 +1,1 @@
+Cute Mirror now opens as a real mirror, the way a mirror should. Tap "Mirrored" any time to see yourself as others do.

@@ -1,4 +1,5 @@
 import 'package:camera/camera.dart';
+import 'package:camera_macos/camera_macos.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
@@ -42,11 +43,15 @@ const double _kDemoZoomFactor = 1.8;
 const int _kDemoPanX = int.fromEnvironment('DEMO_PAN_X', defaultValue: 0);
 const int _kDemoPanY = int.fromEnvironment('DEMO_PAN_Y', defaultValue: 0);
 
+// The camera package has no macOS implementation, so the native Mac app uses camera_macos
+// instead (its own view starts the camera); everywhere else stays on the camera package.
+bool get _onMacOS => !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS;
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   // Demo mode never touches the camera -- skip the permission prompt/enumeration entirely so it
   // can't cover the window or block startup while a screenshot capture is waiting on it.
-  if (!_kDemoImage) {
+  if (!_kDemoImage && !_onMacOS) {
     _cameras = await availableCameras();
   }
   runApp(const MirrorApp());
@@ -118,6 +123,11 @@ class _MirrorPageState extends State<MirrorPage> with WidgetsBindingObserver {
       _initFuture = Future.value();
       // The demo transform is (re)applied from the LayoutBuilder below, once the window size is
       // known -- _coverMatrix needs it.
+      return;
+    }
+
+    if (_onMacOS) {
+      _initFuture = Future.value();
       return;
     }
 
@@ -245,6 +255,7 @@ class _MirrorPageState extends State<MirrorPage> with WidgetsBindingObserver {
   // preview is flipped only when that differs from what arrives. The demo photo arrives as-is.
   bool get _previewArrivesMirrored {
     if (_kDemoImage) return false;
+    if (_onMacOS) return true; // CameraMacOSView mirrors by default (isVideoMirrored: true)
     final lens = _controller?.description.lensDirection;
     if (kIsWeb) return lens != CameraLensDirection.back;
     if (defaultTargetPlatform == TargetPlatform.windows) return true;
@@ -358,7 +369,17 @@ class _MirrorPageState extends State<MirrorPage> with WidgetsBindingObserver {
                                             aspectRatio: 16 / 9,
                                             child: Image.asset(_kDemoAsset, fit: BoxFit.cover),
                                           )
-                                        : CameraPreview(_controller!),
+                                        : _onMacOS
+                                            ? AspectRatio(
+                                                aspectRatio: 16 / 9,
+                                                child: CameraMacOSView(
+                                                  cameraMode: CameraMacOSMode.photo,
+                                                  enableAudio: false,
+                                                  fit: BoxFit.cover,
+                                                  onCameraInizialized: (_) {},
+                                                ),
+                                              )
+                                            : CameraPreview(_controller!),
                                   ),
                                 ),
                               ),
