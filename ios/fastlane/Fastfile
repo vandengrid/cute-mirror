@@ -17,16 +17,31 @@ platform :ios do
     # certificate and profile itself with the API key (needs the Admin role).
     auth = "-allowProvisioningUpdates -authenticationKeyPath #{key_path} " \
            "-authenticationKeyID #{key_id} -authenticationKeyIssuerID #{issuer_id}"
+    archive = File.expand_path("../build/ios/CuteMirror.xcarchive", Dir.pwd)
 
+    # Archive unsigned: a signed archive needs a development profile, and Apple
+    # only issues those for registered devices -- the team has none.
     build_app(
       workspace: "Runner.xcworkspace",
       scheme: "Runner",
       configuration: "Release",
+      archive_path: archive,
+      skip_codesigning: true,
+      skip_package_ipa: true,
+      xcargs: "DEVELOPMENT_TEAM=#{team_id}"
+    )
+
+    # Export signs for the App Store with the cloud-managed distribution
+    # certificate. A separate call, because build_app also hands its xcargs to
+    # the export, which would pass the auth flags twice.
+    build_app(
+      skip_build_archive: true,
+      archive_path: archive,
       export_method: "app-store",
       export_team_id: team_id,
+      export_options: { signingStyle: "automatic", teamID: team_id },
       output_directory: "../build/ios/ipa",
       output_name: "CuteMirror.ipa",
-      xcargs: "#{auth} DEVELOPMENT_TEAM=#{team_id} CODE_SIGN_STYLE=Automatic",
       export_xcargs: auth
     )
 
@@ -81,8 +96,9 @@ platform :ios do
       export_team_id: team_id,
       output_directory: "../build/macos/pkg",
       output_name: "CuteMirror",
-      xcargs: "#{auth} DEVELOPMENT_TEAM=#{team_id} CODE_SIGN_STYLE=Automatic CODE_SIGN_IDENTITY=\"Apple Development\"",
-      export_xcargs: auth
+      # build_app passes xcargs to the export too, so the auth flags go here
+      # once and there is no export_xcargs (both would give them twice).
+      xcargs: "#{auth} DEVELOPMENT_TEAM=#{team_id} CODE_SIGN_STYLE=Automatic CODE_SIGN_IDENTITY=\"Apple Development\""
     )
     pkg = lane_context[SharedValues::PKG_OUTPUT_PATH]
 
