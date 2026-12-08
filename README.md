@@ -11,17 +11,17 @@
 </p>
 
 <p align="center">
-  <a href="https://apps.apple.com/app/id6843145422"><img src="docs/badges/app-store.svg" height="52" alt="Download on the App Store"></a>
+  <a href="https://apps.apple.com/app/id6843145422"><img src="docs/badges/app-store.svg" height="40" alt="Download on the App Store"></a>
   &nbsp;
-  <a href="https://play.google.com/store/apps/details?id=com.vandengrid.camera_mirror"><img src="docs/badges/google-play.png" height="52" alt="Get it on Google Play"></a>
+  <a href="https://play.google.com/store/apps/details?id=com.vandengrid.camera_mirror"><img src="docs/badges/google-play.png" height="40" alt="Get it on Google Play"></a>
 </p>
 
 <p align="center">
-  <a href="https://apps.apple.com/app/id6843145422?platform=mac"><img src="docs/badges/mac-app-store.svg" height="52" alt="Download on the Mac App Store"></a>
+  <a href="https://apps.apple.com/app/id6843145422?platform=mac"><img src="docs/badges/mac-app-store.svg" height="40" alt="Download on the Mac App Store"></a>
   &nbsp;
-  <a href="https://apps.microsoft.com/detail/9MXT1WMBRTLH?mode=direct"><img src="docs/badges/microsoft-store.svg" height="52" alt="Get it from Microsoft"></a>
+  <a href="https://apps.microsoft.com/detail/9MXT1WMBRTLH?mode=direct"><img src="docs/badges/microsoft-store.svg" height="40" alt="Get it from Microsoft"></a>
   &nbsp;
-  <a href="https://mirror.vandengrid.com"><img src="docs/badges/web.svg" height="52" alt="Open in your browser"></a>
+  <a href="https://mirror.vandengrid.com"><img src="docs/badges/web.svg" height="40" alt="Open in your browser"></a>
 </p>
 
 <p align="center">
